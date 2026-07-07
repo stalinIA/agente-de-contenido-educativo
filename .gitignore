@@ -1,0 +1,17 @@
+# Entorno y secretos
+.env
+.venv/
+venv/
+
+# Python
+__pycache__/
+*.pyc
+*.egg-info/
+
+# Datos de ejecución (registro de sesión y salidas generadas)
+data/*.json
+data/*.json.*
+output/
+
+# Sistema
+.DS_Store
