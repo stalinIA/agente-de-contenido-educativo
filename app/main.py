@@ -1,64 +1,98 @@
 """
-API REST del sistema de generación automática de videos educativos.
+API REST + panel del sistema de generación automática de videos educativos.
 
-Punto de entrada principal. Endpoints:
+Arquitectura (Fase 2):
+  * Cola asíncrona (SQLite + worker en hilo): generar un video NO bloquea la
+    petición HTTP. Se encola un trabajo y se consulta su estado por ID.
+  * Panel web mobile-first servido por el propio FastAPI (app/web/panel.html).
+  * Notificaciones (email/WhatsApp) al terminar o fallar un trabajo.
+  * Investigación de tendencias periódica (Google Trends + RSS).
+  * Autenticación por API key (X-API-Key) para API y panel.
 
-  GET  /salud            → verificación de vida (para Railway/Render)
-  GET  /pdfs             → PDFs disponibles en la carpeta de entrada
-  GET  /estado           → registro de sesión: cuota diaria e historial
-  GET  /credenciales     → qué claves faltan para activar cada integración
-  POST /procesar         → "procesa el PDF X, genera N videos": analiza,
-                           guioniza y registra (máx. 2 videos por sesión/día)
-  POST /ensamblar        → (placeholder) combina video HeyGen + audio ElevenLabs
-                           y valida la especificación 1920x1080
+Autoridad de la cuota diaria: el límite de 2 videos/día se hace valer AL ENCOLAR
+un trabajo (app/jobs.py), porque el trabajo es la unidad de "un video". El viejo
+endpoint /procesar queda como VISTA PREVIA de guion (no consume cuota ni marca el
+tema como procesado); la garantía de "no repetir" vive en el pipeline de video.
 
 Ejecución local:  uvicorn app.main:app --reload
 """
 
 from __future__ import annotations
 
+import logging
 import re
+from contextlib import asynccontextmanager
+from pathlib import Path
 
-from fastapi import FastAPI, HTTPException
+from fastapi import (
+    Depends, FastAPI, File, Header, HTTPException, UploadFile, status,
+)
+from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse
 from pydantic import BaseModel, Field
 
+from app import auth, jobs, notifications, scheduler, worker
 from app.config import settings
+from app.db import init_db
 from app.integrations import informe_credenciales
-from app.modules import pdf_analyzer, script_generator, session_manager
+from app.modules import pdf_analyzer, script_generator, session_manager, trends
 from app.modules.pdf_analyzer import PDFAnalysisError
-from app.modules.session_manager import LimiteSesionError
 from app.modules.video_assembler import (
-    ESPECIFICACION,
-    EnsamblajeError,
-    ensamblar_video,
-    validar_video,
+    ESPECIFICACION, EnsamblajeError, ensamblar_video, validar_video,
 )
+
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
+log = logging.getLogger("main")
+
+_PANEL_HTML = Path(__file__).resolve().parent / "web" / "panel.html"
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    """Arranque y apagado: inicializa la BD y lanza worker + planificador."""
+    init_db()
+    if not settings.APP_API_KEY:
+        log.warning(
+            "⚠️  APP_API_KEY sin definir: autenticación DESACTIVADA. "
+            "Defínela antes de desplegar públicamente."
+        )
+    if settings.WORKER_ENABLED:
+        worker.iniciar_worker()
+    if settings.SCHEDULER_ENABLED:
+        scheduler.iniciar_scheduler()
+    yield
+    worker.detener_worker()
+    scheduler.detener_scheduler()
+
 
 app = FastAPI(
     title="SLVERA — Agente de Contenido Educativo",
     description=(
-        "Convierte PDFs sobre visas de estudiante en guiones de video "
-        "educativos listos para avatar de IA (HeyGen) y voz clonada (ElevenLabs)."
+        "Convierte PDFs sobre visas de estudiante en videos educativos: guion → "
+        "voz clonada (ElevenLabs) → avatar (HeyGen) → ensamblaje 1920x1080."
     ),
-    version="0.1.0",
+    version="0.2.0",
+    lifespan=lifespan,
 )
 
 
-# --- Modelos de petición/respuesta -------------------------------------------------
+# --- Modelos ----------------------------------------------------------------------
 
 class PeticionProcesar(BaseModel):
-    pdf: str = Field(..., description="Nombre del PDF en la carpeta pdfs/, ej. 'visa_canada.pdf'")
-    cantidad_videos: int = Field(
-        default=settings.MAX_VIDEOS_POR_SESION,
-        ge=1,
-        description=f"Cuántos videos generar (máximo {settings.MAX_VIDEOS_POR_SESION} por sesión/día)",
-    )
+    pdf: str = Field(..., description="Nombre del PDF en pdfs/, ej. 'visa_canada.pdf'")
+    cantidad_videos: int = Field(default=settings.MAX_VIDEOS_POR_SESION, ge=1)
+
+
+class PeticionTrabajo(BaseModel):
+    pdf: str = Field(..., description="PDF de origen")
+    tema_id: str | None = Field(default=None, description="Tema específico; si se omite, el siguiente pendiente")
+    modo: str = Field(default="real", description="'real' o 'simulacion'")
+    notificar_email: str | None = Field(default=None, description="Email para el aviso al terminar")
 
 
 class PeticionEnsamblar(BaseModel):
-    video_avatar: str = Field(..., description="Ruta del video generado por HeyGen")
-    audio_voz: str = Field(..., description="Ruta del audio generado por ElevenLabs")
-    nombre_salida: str = Field(..., description="Nombre del archivo final (sin extensión)")
+    video_avatar: str
+    audio_voz: str
+    nombre_salida: str
 
 
 def _nombre_archivo_seguro(texto: str) -> str:
@@ -66,156 +100,208 @@ def _nombre_archivo_seguro(texto: str) -> str:
     return re.sub(r"\s+", "_", limpio)[:60].lower() or "guion"
 
 
-# --- Endpoints ---------------------------------------------------------------------
+# ==================================================================================
+#  Rutas públicas (sin autenticación)
+# ==================================================================================
 
 @app.get("/salud", tags=["sistema"])
 def salud() -> dict:
     return {"estado": "ok", "servicio": app.title, "version": app.version}
 
 
-@app.get("/pdfs", tags=["contenido"])
+@app.get("/auth/config", tags=["auth"])
+def auth_config() -> dict:
+    return {"auth_activa": auth.auth_activa()}
+
+
+@app.get("/auth/verificar", tags=["auth"])
+def auth_verificar(x_api_key: str | None = Header(default=None)) -> dict:
+    if not auth.verificar_credencial(x_api_key or ""):
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="API key inválida")
+    return {"ok": True}
+
+
+@app.get("/", include_in_schema=False)
+def raiz() -> RedirectResponse:
+    return RedirectResponse(url="/panel")
+
+
+@app.get("/panel", response_class=HTMLResponse, tags=["panel"])
+def panel() -> HTMLResponse:
+    """Panel web responsivo (mobile-first). Los datos que carga van protegidos."""
+    return HTMLResponse(_PANEL_HTML.read_text(encoding="utf-8"))
+
+
+# ==================================================================================
+#  Rutas protegidas (requieren API key si APP_API_KEY está definida)
+# ==================================================================================
+
+protegido = [Depends(auth.requiere_api_key)]
+
+
+@app.get("/pdfs", tags=["contenido"], dependencies=protegido)
 def listar_pdfs() -> dict:
     pdfs = sorted(p.name for p in settings.DIR_PDFS.glob("*.pdf"))
     return {"carpeta": str(settings.DIR_PDFS), "pdfs": pdfs}
 
 
-@app.get("/estado", tags=["sesion"])
+@app.post("/pdfs/subir", tags=["contenido"], dependencies=protegido)
+async def subir_pdf(archivo: UploadFile = File(...)) -> dict:
+    """Sube un nuevo PDF a la carpeta de entrada."""
+    if not (archivo.filename or "").lower().endswith(".pdf"):
+        raise HTTPException(status_code=400, detail="El archivo debe ser un PDF.")
+    nombre = re.sub(r"[^A-Za-z0-9._-]", "_", Path(archivo.filename).name)
+    destino = settings.DIR_PDFS / nombre
+    contenido = await archivo.read()
+    if not contenido:
+        raise HTTPException(status_code=400, detail="El archivo está vacío.")
+    destino.write_bytes(contenido)
+    return {"estado": "subido", "pdf": nombre, "bytes": len(contenido)}
+
+
+@app.get("/estado", tags=["sesion"], dependencies=protegido)
 def estado() -> dict:
-    return session_manager.resumen_estado()
+    """Cuota diaria (basada en la cola) + historial de temas procesados."""
+    return {
+        "fecha": session_manager.resumen_estado()["fecha"],
+        "videos_procesados_hoy": jobs.videos_encolados_hoy(),
+        "maximo_por_sesion": settings.MAX_VIDEOS_POR_SESION,
+        "cupo_restante_hoy": jobs.cupo_disponible_hoy(),
+        "jobs_por_estado": jobs.contar_por_estado(),
+        "temas_procesados": session_manager.resumen_estado()["historial"],
+    }
 
 
-@app.get("/credenciales", tags=["integraciones"])
+@app.get("/credenciales", tags=["integraciones"], dependencies=protegido)
 def credenciales() -> dict:
-    return informe_credenciales()
+    informe = informe_credenciales()
+    informe["notificaciones"] = notifications.estado_notificaciones()
+    return informe
 
 
-@app.post("/procesar", tags=["contenido"])
+@app.post("/procesar", tags=["contenido"], dependencies=protegido)
 def procesar(peticion: PeticionProcesar) -> dict:
     """
-    Flujo principal: "procesa el PDF de visa Canadá, genera 2 videos".
-
-    1. Analiza el PDF y lo segmenta en temas (mínimo 5).
-    2. Filtra los temas ya procesados (no se repiten nunca).
-    3. Respeta el máximo de videos por sesión/día.
-    4. Genera el guion completo de cada tema (con marcas de tiempo).
-    5. Guarda cada guion en output/ y lo registra en la sesión.
-    6. Devuelve los guiones, el estado del proceso y las credenciales faltantes.
+    VISTA PREVIA de guiones (síncrona, sin claves externas). Genera y devuelve
+    los guiones de los primeros temas del PDF. NO consume la cuota diaria de
+    video ni marca los temas como procesados: para eso usa POST /trabajos.
     """
-    # 1) Análisis del PDF
     try:
         analisis = pdf_analyzer.analizar_pdf(peticion.pdf)
     except PDFAnalysisError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
-    # 2) Filtrar temas ya procesados
-    procesados = session_manager.temas_ya_procesados(analisis.pdf_hash)
-    pendientes = [t for t in analisis.temas if t.id not in procesados]
-    if not pendientes:
-        return {
-            "estado": "sin_temas_pendientes",
-            "mensaje": (
-                f"Todos los temas de '{peticion.pdf}' ya fueron procesados. "
-                "Sube un nuevo PDF o consulta /estado para ver el historial."
-            ),
-            "temas_totales": len(analisis.temas),
-            "credenciales": informe_credenciales(),
-        }
-
-    # 3) Cuota de la sesión/día
-    cupo = session_manager.cupo_disponible_hoy()
-    if cupo <= 0:
-        raise HTTPException(
-            status_code=429,
-            detail=(
-                f"Límite diario alcanzado: máximo {settings.MAX_VIDEOS_POR_SESION} "
-                "videos por sesión/día. Vuelve a intentarlo mañana."
-            ),
-        )
-    a_generar = min(peticion.cantidad_videos, cupo, len(pendientes))
-
-    # 4) y 5) Guionizar, guardar y registrar cada tema
     resultados = []
-    for tema in pendientes[:a_generar]:
+    for tema in analisis.temas[: peticion.cantidad_videos]:
         guion = script_generator.generar_guion(tema, peticion.pdf)
         texto = guion.texto_completo()
-
-        nombre_archivo = f"guion_{_nombre_archivo_seguro(tema.titulo)}_{tema.id}.txt"
-        ruta_guion = settings.DIR_SALIDA / nombre_archivo
-        ruta_guion.write_text(texto, encoding="utf-8")
-
-        try:
-            session_manager.registrar_tema_procesado(
-                pdf_hash=analisis.pdf_hash,
-                pdf_nombre=peticion.pdf,
-                tema_id=tema.id,
-                titulo=tema.titulo,
-                ruta_guion=str(ruta_guion),
-            )
-        except LimiteSesionError as exc:
-            # Carrera improbable entre la verificación y el registro: parar limpio
-            resultados.append({"tema": tema.titulo, "estado": "omitido", "motivo": str(exc)})
-            break
-
+        ruta = settings.DIR_SALIDA / f"guion_{_nombre_archivo_seguro(tema.titulo)}_{tema.id}.txt"
+        ruta.write_text(texto, encoding="utf-8")
         resultados.append({
-            "estado": "guion_generado",
             "tema_id": tema.id,
             "titulo_video": guion.titulo_video,
             "motor_guionizacion": guion.motor,
             "duracion_estimada_min": guion.duracion_estimada_min,
             "palabras": guion.palabras_totales,
-            "archivo_guion": str(ruta_guion),
+            "archivo_guion": str(ruta),
             "guion": texto,
-            "siguientes_pasos_pipeline": [
-                "1. Generar audio con voz clonada (ElevenLabs) a partir de este guion.",
-                "2. Generar video del avatar (HeyGen) sincronizado con ese audio.",
-                "3. Ensamblar y validar el video final 1920x1080 con POST /ensamblar.",
-            ],
         })
-
-    estado_sesion = session_manager.resumen_estado()
     return {
-        "estado": "completado",
+        "estado": "vista_previa",
         "pdf": peticion.pdf,
         "temas_detectados": len(analisis.temas),
-        "temas_pendientes_restantes": len(pendientes) - len(
-            [r for r in resultados if r.get("estado") == "guion_generado"]
-        ),
-        "videos_generados_en_esta_sesion": len(
-            [r for r in resultados if r.get("estado") == "guion_generado"]
-        ),
         "resultados": resultados,
-        "sesion": {
-            "videos_procesados_hoy": estado_sesion["videos_procesados_hoy"],
-            "cupo_restante_hoy": estado_sesion["cupo_restante_hoy"],
-        },
-        # Al final de cada sesión: qué falta para activar la integración completa
+        "nota": "Para generar el video completo usa POST /trabajos.",
         "credenciales": informe_credenciales(),
     }
 
 
-@app.post("/ensamblar", tags=["video"])
+# --- Cola de trabajos (pipeline completo, asíncrono) ------------------------------
+
+@app.post("/trabajos", tags=["cola"], dependencies=protegido)
+def encolar_trabajo(peticion: PeticionTrabajo) -> dict:
+    """
+    Encola la generación completa de UN video. Respeta el máximo de 2 videos por
+    día. Devuelve el ID del trabajo para consultar su estado en /trabajos/{id}.
+    """
+    if not (settings.DIR_PDFS / peticion.pdf).exists():
+        raise HTTPException(status_code=404, detail=f"No existe el PDF '{peticion.pdf}'.")
+    if peticion.modo not in ("real", "simulacion"):
+        raise HTTPException(status_code=400, detail="modo debe ser 'real' o 'simulacion'.")
+    if jobs.cupo_disponible_hoy() <= 0:
+        raise HTTPException(
+            status_code=429,
+            detail=(f"Límite diario alcanzado: máximo {settings.MAX_VIDEOS_POR_SESION} "
+                    "videos por sesión/día. Vuelve a intentarlo mañana."),
+        )
+    job_id = jobs.crear_job(
+        pdf=peticion.pdf, tema_id=peticion.tema_id, modo=peticion.modo,
+        notificar_email=peticion.notificar_email,
+    )
+    return {"estado": "encolado", "job_id": job_id, "trabajo": jobs.obtener_job(job_id)}
+
+
+@app.get("/trabajos", tags=["cola"], dependencies=protegido)
+def listar_trabajos(limite: int = 50) -> list[dict]:
+    return jobs.listar_jobs(limite)
+
+
+@app.get("/trabajos/{job_id}", tags=["cola"], dependencies=protegido)
+def estado_trabajo(job_id: str) -> dict:
+    job = jobs.obtener_job(job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="Trabajo no encontrado.")
+    return job
+
+
+@app.get("/trabajos/{job_id}/descargar", tags=["cola"], dependencies=protegido)
+def descargar_trabajo(job_id: str) -> FileResponse:
+    """Descarga el video final si existe; si no, el guion generado."""
+    job = jobs.obtener_job(job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="Trabajo no encontrado.")
+    ruta = job.get("video_final_path") or job.get("guion_path")
+    if not ruta or not Path(ruta).exists():
+        raise HTTPException(status_code=404, detail="Todavía no hay archivo para descargar.")
+    return FileResponse(ruta, filename=Path(ruta).name)
+
+
+# --- Ensamblaje y validación de video ---------------------------------------------
+
+@app.post("/ensamblar", tags=["video"], dependencies=protegido)
 def ensamblar(peticion: PeticionEnsamblar) -> dict:
-    """
-    Placeholder preparado: combina el video del avatar (HeyGen) con el audio
-    de voz clonada (ElevenLabs) y valida que el resultado cumpla la
-    especificación 1920x1080 antes de entregarlo.
-    """
     try:
         return ensamblar_video(peticion.video_avatar, peticion.audio_voz, peticion.nombre_salida)
     except EnsamblajeError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
-@app.get("/especificacion", tags=["video"])
+@app.get("/especificacion", tags=["video"], dependencies=protegido)
 def especificacion() -> dict:
-    """Especificación de salida del video final (formato YouTube estándar)."""
     return ESPECIFICACION.como_dict()
 
 
-@app.get("/validar", tags=["video"])
+@app.get("/validar", tags=["video"], dependencies=protegido)
 def validar(archivo: str) -> dict:
-    """Valida un archivo de video existente contra la especificación."""
     try:
         return validar_video(archivo)
     except EnsamblajeError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+# --- Tendencias -------------------------------------------------------------------
+
+@app.get("/tendencias", tags=["tendencias"], dependencies=protegido)
+def listar_tendencias(limite: int = 30) -> list[dict]:
+    return trends.tendencias_recientes(limite)
+
+
+@app.post("/tendencias/investigar", tags=["tendencias"], dependencies=protegido)
+def investigar_tendencias() -> dict:
+    """Ejecuta la investigación de tendencias bajo demanda (Google Trends + RSS)."""
+    return trends.investigar_tendencias()
+
+
+@app.get("/tendencias/temas", tags=["tendencias"], dependencies=protegido)
+def temas_sugeridos(limite: int = 10) -> dict:
+    return {"temas_sugeridos": trends.temas_sugeridos(limite)}

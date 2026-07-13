@@ -1,0 +1,256 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0f172a">
+<title>SLVERA · Agente de Contenido</title>
+<style>
+  :root{
+    --bg:#0f172a; --card:#1e293b; --card2:#273449; --line:#334155;
+    --txt:#e2e8f0; --muted:#94a3b8; --accent:#38bdf8; --accent2:#818cf8;
+    --ok:#22c55e; --warn:#f59e0b; --err:#ef4444; --r:14px;
+  }
+  *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+  body{margin:0;background:var(--bg);color:var(--txt);
+    font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
+    padding:env(safe-area-inset-top) 0 40px;line-height:1.45}
+  header{position:sticky;top:0;z-index:5;background:rgba(15,23,42,.92);
+    backdrop-filter:blur(8px);border-bottom:1px solid var(--line);
+    padding:14px 16px;display:flex;align-items:center;gap:10px}
+  header h1{font-size:17px;margin:0;font-weight:700}
+  header .logo{width:30px;height:30px;border-radius:9px;
+    background:linear-gradient(135deg,var(--accent),var(--accent2));
+    display:grid;place-items:center;font-size:16px}
+  header .salir{margin-left:auto;font-size:12px;color:var(--muted);
+    background:none;border:1px solid var(--line);border-radius:8px;padding:6px 10px;cursor:pointer}
+  main{max-width:640px;margin:0 auto;padding:16px;display:flex;flex-direction:column;gap:16px}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:var(--r);padding:16px}
+  .card h2{font-size:14px;margin:0 0 12px;letter-spacing:.3px;text-transform:uppercase;color:var(--muted)}
+  button.acc{background:linear-gradient(135deg,var(--accent),var(--accent2));color:#0b1220;
+    border:none;border-radius:10px;padding:12px 14px;font-weight:700;font-size:15px;
+    width:100%;cursor:pointer}
+  button.acc:active{transform:translateY(1px)}
+  button:disabled{opacity:.55}
+  select,input{width:100%;background:var(--card2);color:var(--txt);border:1px solid var(--line);
+    border-radius:10px;padding:11px;font-size:15px;margin-bottom:10px}
+  label{font-size:13px;color:var(--muted);display:block;margin-bottom:5px}
+  .row{display:flex;gap:10px;align-items:center}
+  .badge{display:inline-flex;align-items:center;gap:5px;font-size:12px;font-weight:600;
+    padding:4px 9px;border-radius:999px}
+  .b-ok{background:rgba(34,197,94,.15);color:var(--ok)}
+  .b-warn{background:rgba(245,158,11,.15);color:var(--warn)}
+  .b-err{background:rgba(239,68,68,.15);color:var(--err)}
+  .b-info{background:rgba(56,189,248,.15);color:var(--accent)}
+  .job{border:1px solid var(--line);border-radius:12px;padding:12px;margin-bottom:10px;background:var(--card2)}
+  .job .t{font-weight:600;font-size:14px;margin-bottom:4px}
+  .job .meta{font-size:12px;color:var(--muted);margin-bottom:8px}
+  .bar{height:7px;background:#0b1220;border-radius:999px;overflow:hidden}
+  .bar > i{display:block;height:100%;background:linear-gradient(90deg,var(--accent),var(--accent2));
+    transition:width .4s ease}
+  .dl{display:inline-block;margin-top:9px;font-size:13px;color:var(--accent);text-decoration:none;
+    border:1px solid var(--accent);border-radius:8px;padding:6px 11px}
+  .lista{list-style:none;padding:0;margin:0;display:flex;flex-direction:column;gap:8px}
+  .lista li{font-size:13px;padding:9px 11px;background:var(--card2);border-radius:10px;
+    border:1px solid var(--line)}
+  .lista a{color:var(--accent);text-decoration:none}
+  .muted{color:var(--muted);font-size:13px}
+  .grid2{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+  #overlay{position:fixed;inset:0;background:var(--bg);display:none;place-items:center;padding:20px;z-index:20}
+  #overlay .box{max-width:340px;width:100%}
+  .toast{position:fixed;left:50%;bottom:20px;transform:translateX(-50%);background:var(--card2);
+    border:1px solid var(--line);padding:11px 16px;border-radius:10px;font-size:13px;opacity:0;
+    transition:opacity .3s;pointer-events:none;z-index:30;max-width:90%}
+  .toast.show{opacity:1}
+</style>
+</head>
+<body>
+<header>
+  <div class="logo">🎓</div>
+  <h1>Agente de Contenido · SLVERA</h1>
+  <button class="salir" id="btnSalir" style="display:none" onclick="salir()">Salir</button>
+</header>
+
+<main>
+  <!-- Estado del sistema -->
+  <section class="card">
+    <h2>Estado del sistema</h2>
+    <div id="estadoBadges" class="row" style="flex-wrap:wrap;gap:8px"></div>
+    <p class="muted" id="cupoInfo" style="margin:12px 0 0"></p>
+  </section>
+
+  <!-- Generar -->
+  <section class="card">
+    <h2>Generar un video</h2>
+    <label>PDF de origen</label>
+    <select id="selPdf"></select>
+    <label>Modo</label>
+    <select id="selModo">
+      <option value="real">Real (usa HeyGen + ElevenLabs si hay claves)</option>
+      <option value="simulacion">Simulación (solo guion, sin claves)</option>
+    </select>
+    <label>Email para avisarte (opcional)</label>
+    <input id="inpEmail" type="email" placeholder="tucorreo@ejemplo.com">
+    <button class="acc" id="btnGenerar" onclick="generar()">▶ Encolar generación del siguiente tema</button>
+  </section>
+
+  <!-- Subir PDF -->
+  <section class="card">
+    <h2>PDFs disponibles</h2>
+    <ul class="lista" id="listaPdfs"></ul>
+    <div style="margin-top:12px">
+      <input id="filerPdf" type="file" accept="application/pdf">
+      <button class="acc" onclick="subirPdf()">⬆ Subir PDF</button>
+    </div>
+  </section>
+
+  <!-- Trabajos -->
+  <section class="card">
+    <h2>Trabajos</h2>
+    <div id="listaJobs"><p class="muted">Sin trabajos todavía.</p></div>
+  </section>
+
+  <!-- Tendencias -->
+  <section class="card">
+    <h2>Tendencias detectadas</h2>
+    <ul class="lista" id="listaTrends"><li class="muted">Aún sin datos. Pulsa "Investigar ahora".</li></ul>
+    <button class="acc" style="margin-top:12px;background:var(--card2);color:var(--txt);border:1px solid var(--line)"
+      onclick="investigarTrends()">🔎 Investigar ahora</button>
+  </section>
+</main>
+
+<!-- Login -->
+<div id="overlay">
+  <div class="box card">
+    <h2>Acceso</h2>
+    <p class="muted" style="margin-top:0">Introduce tu API key para usar el panel.</p>
+    <input id="inpKey" type="password" placeholder="API key" onkeydown="if(event.key==='Enter')login()">
+    <button class="acc" onclick="login()">Entrar</button>
+    <p class="muted" id="loginMsg" style="margin-bottom:0"></p>
+  </div>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script>
+const LS = "slvera_api_key";
+let apiKey = localStorage.getItem(LS) || "";
+let authActiva = true;
+
+function toast(msg){const t=document.getElementById('toast');t.textContent=msg;
+  t.classList.add('show');setTimeout(()=>t.classList.remove('show'),2600);}
+
+function headers(extra){const h=Object.assign({}, extra||{});if(apiKey)h['X-API-Key']=apiKey;return h;}
+
+async function api(path, opts){
+  opts=opts||{};opts.headers=headers(opts.headers);
+  const r=await fetch(path,opts);
+  if(r.status===401){mostrarLogin("API key inválida.");throw new Error('401');}
+  return r;
+}
+
+function setCookie(){document.cookie="api_key="+encodeURIComponent(apiKey)+";path=/;max-age=604800;samesite=lax";}
+function mostrarLogin(msg){document.getElementById('overlay').style.display='grid';
+  if(msg)document.getElementById('loginMsg').textContent=msg;}
+function ocultarLogin(){document.getElementById('overlay').style.display='none';}
+
+async function login(){
+  apiKey=document.getElementById('inpKey').value.trim();
+  const r=await fetch('/auth/verificar',{headers:{'X-API-Key':apiKey}});
+  if(r.ok){localStorage.setItem(LS,apiKey);setCookie();ocultarLogin();
+    document.getElementById('btnSalir').style.display='inline-block';iniciar();}
+  else{document.getElementById('loginMsg').textContent='API key incorrecta.';}
+}
+function salir(){localStorage.removeItem(LS);apiKey='';location.reload();}
+
+async function cargarEstado(){
+  const cred=await (await api('/credenciales')).json();
+  const cont=document.getElementById('estadoBadges');cont.innerHTML='';
+  const items=[['HeyGen',cred.heygen.activo],['ElevenLabs',cred.elevenlabs.activo],
+    ['Claude',cred.claude_guionizacion.activo],['Email',cred.notificaciones?.email?.activo],
+    ['Auth',cred.autenticacion.activo]];
+  items.forEach(([n,ok])=>{const b=document.createElement('span');
+    b.className='badge '+(ok?'b-ok':'b-warn');b.textContent=(ok?'✓ ':'• ')+n;cont.appendChild(b);});
+  const est=await (await api('/estado')).json();
+  document.getElementById('cupoInfo').textContent=
+    `Videos hoy: ${est.videos_procesados_hoy}/${est.maximo_por_sesion} · cupo restante: ${est.cupo_restante_hoy}`;
+}
+
+async function cargarPdfs(){
+  const d=await (await api('/pdfs')).json();
+  const sel=document.getElementById('selPdf');sel.innerHTML='';
+  const lista=document.getElementById('listaPdfs');lista.innerHTML='';
+  if(!d.pdfs.length){lista.innerHTML='<li class="muted">No hay PDFs. Sube uno abajo.</li>';return;}
+  d.pdfs.forEach(p=>{const o=document.createElement('option');o.value=p;o.textContent=p;sel.appendChild(o);
+    const li=document.createElement('li');li.textContent='📄 '+p;lista.appendChild(li);});
+}
+
+async function generar(){
+  const btn=document.getElementById('btnGenerar');btn.disabled=true;
+  try{
+    const body={pdf:document.getElementById('selPdf').value,
+      modo:document.getElementById('selModo').value,
+      notificar_email:document.getElementById('inpEmail').value.trim()||null};
+    const r=await api('/trabajos',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+    const d=await r.json();
+    if(r.ok){toast('Trabajo encolado ✓');cargarJobs();cargarEstado();}
+    else toast(d.detail||'No se pudo encolar');
+  }catch(e){}finally{btn.disabled=false;}
+}
+
+function badgeEstado(e){const m={pendiente:'b-info',procesando:'b-warn',listo:'b-ok',error:'b-err'};
+  return `<span class="badge ${m[e]||'b-info'}">${e}</span>`;}
+
+async function cargarJobs(){
+  const jobs=await (await api('/trabajos')).json();
+  const cont=document.getElementById('listaJobs');
+  if(!jobs.length){cont.innerHTML='<p class="muted">Sin trabajos todavía.</p>';return;}
+  cont.innerHTML='';
+  jobs.forEach(j=>{
+    const div=document.createElement('div');div.className='job';
+    let dl='';
+    if(j.estado==='listo')dl=`<a class="dl" href="/trabajos/${j.id}/descargar?api_key=${encodeURIComponent(apiKey)}">⬇ Descargar</a>`;
+    div.innerHTML=`<div class="t">${j.titulo||j.pdf}</div>
+      <div class="meta">${badgeEstado(j.estado)} · ${j.pdf} · ${j.fase||''}</div>
+      <div class="bar"><i style="width:${j.progreso||0}%"></i></div>${dl}
+      ${j.error?`<div class="muted" style="color:var(--err);margin-top:6px">${j.error}</div>`:''}`;
+    cont.appendChild(div);
+  });
+}
+
+async function subirPdf(){
+  const f=document.getElementById('filerPdf').files[0];
+  if(!f){toast('Elige un PDF primero');return;}
+  const fd=new FormData();fd.append('archivo',f);
+  const r=await api('/pdfs/subir',{method:'POST',body:fd});
+  if(r.ok){toast('PDF subido ✓');cargarPdfs();}else{const d=await r.json();toast(d.detail||'Error al subir');}
+}
+
+async function cargarTrends(){
+  const t=await (await api('/tendencias')).json();
+  const ul=document.getElementById('listaTrends');
+  if(!t.length){ul.innerHTML='<li class="muted">Aún sin datos. Pulsa "Investigar ahora".</li>';return;}
+  ul.innerHTML='';
+  t.slice(0,15).forEach(x=>{const li=document.createElement('li');
+    const et=x.fuente==='google_trends'?`📈 ${x.termino} (${x.pais||''}) · interés ${x.valor??'-'}`
+      :`📰 ${x.url?`<a href="${x.url}" target="_blank" rel="noopener">${x.titulo}</a>`:x.titulo}`;
+    li.innerHTML=et;ul.appendChild(li);});
+}
+async function investigarTrends(){toast('Investigando…');
+  await api('/tendencias/investigar',{method:'POST'});cargarTrends();toast('Tendencias actualizadas ✓');}
+
+function iniciar(){cargarEstado();cargarPdfs();cargarJobs();cargarTrends();
+  clearInterval(window._poll);window._poll=setInterval(cargarJobs,4000);}
+
+async function arrancar(){
+  const cfg=await (await fetch('/auth/config')).json();
+  authActiva=cfg.auth_activa;
+  if(authActiva && !apiKey){mostrarLogin();return;}
+  if(apiKey)setCookie();
+  document.getElementById('btnSalir').style.display=authActiva?'inline-block':'none';
+  iniciar();
+}
+arrancar();
+</script>
+</body>
+</html>
