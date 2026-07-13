@@ -1,138 +1,168 @@
 # SLVERA — Agente de Contenido Educativo 🎓🎬
 
-Sistema de generación automática de videos educativos para **SLVERA Education Advisor**.
-Convierte PDFs sobre visas de estudiante en guiones de video optimizados para YouTube
-y Skool, listos para ser narrados por un avatar de IA (HeyGen) con voz clonada (ElevenLabs).
+Sistema de generación **automática y asíncrona** de videos educativos para
+**SLVERA Education Advisor**. Convierte PDFs sobre visas de estudiante en guiones
+optimizados para YouTube/Skool, y los produce con avatar de IA (HeyGen) y voz
+clonada (ElevenLabs), todo gestionado desde un panel web móvil.
 
-## Estado actual (Fase 1)
+```
+PDF → guion (10+ min) → voz clonada (ElevenLabs) → avatar (HeyGen)
+    → ensamblaje 1920x1080 (ffmpeg) → validación → video final
+```
 
-✅ **Construido y funcional hoy, sin ninguna clave de API:**
+---
 
-| Módulo | Descripción |
-|---|---|
-| Análisis de PDF | Extrae el texto y lo segmenta en mínimo 5 temas (por encabezados, con respaldo por bloques) |
-| Guionización | Genera guiones de mínimo 10 minutos con gancho, storytelling, preguntas retóricas, CTA intermedio, cierre con CTA y marcas de tiempo por sección |
-| Control de sesión | Máximo 2 videos por sesión/día + registro JSON persistente de temas ya procesados (nunca se repiten) |
-| Especificación de salida | Video final 1920x1080, 30 fps, H.264/AAC, MP4; ensamblaje con ffmpeg y validación previa a la entrega |
-| API REST | Endpoint para enviar instrucciones ("procesa el PDF de visa Canadá, genera 2 videos") |
+## ✨ Qué hace (Fase 2)
 
-🔌 **Preparado, pendiente de claves de API (se conectan al final):**
+| Módulo | Estado | Descripción |
+|---|---|---|
+| **Análisis de PDF** | ✅ Funcional | Extrae y segmenta en mínimo 5 temas |
+| **Guionización** | ✅ Funcional | Guiones de 10+ min con gancho, storytelling, CTAs y marcas de tiempo. Motor de plantillas (sin claves) + Claude opcional |
+| **Cola asíncrona** | ✅ Funcional | Genera videos sin bloquear la petición HTTP. SQLite + worker en hilo. Estado por ID |
+| **Panel web móvil** | ✅ Funcional | Mobile-first: subir PDFs, lanzar generación, ver progreso en vivo, descargar |
+| **Control de sesión** | ✅ Funcional | Máximo 2 videos/día; nunca repite un tema |
+| **Notificaciones** | ✅ Funcional* | Email (SMTP) y WhatsApp (Twilio) al terminar/fallar. *Requiere configurar el canal |
+| **Tendencias** | ✅ Funcional* | Google Trends + RSS oficiales, cada N horas. *Requiere egress de red |
+| **Autenticación** | ✅ Funcional | API key (X-API-Key) para API y panel |
+| **Ensamblaje 1920x1080** | ✅ Funcional* | ffmpeg + validación de resolución/códecs/duración. *Requiere ffmpeg (incluido en Railway) |
+| **Integración HeyGen** | 🔌 Lista | Flujo completo (subir audio, generar, polling, descargar). Espera claves |
+| **Integración ElevenLabs** | 🔌 Lista | TTS con voz clonada por fragmentos. Espera claves |
 
-- Integración HeyGen (video de avatar) — esqueleto HTTP completo en `app/integrations/heygen.py`
-- Integración ElevenLabs (voz clonada) — esqueleto HTTP completo en `app/integrations/elevenlabs.py`
-- Guionización con Claude (opcional, mejora la calidad narrativa) — `ANTHROPIC_API_KEY`
+> **Modo simulación:** sin las claves de HeyGen/ElevenLabs, el pipeline genera el
+> guion y marca el trabajo como "listo (simulación)" indicando qué falta. Así la
+> cola, el panel, las notificaciones y las descargas son 100% demostrables hoy, y
+> el **mismo código** produce el video real en cuanto cargas las claves.
 
-Cada respuesta de la API incluye un bloque `credenciales` que indica **exactamente**
-qué falta para activar la integración completa.
+---
 
-## Ejecución local
+## 🚀 Ejecución local
 
 ```bash
-# 1. Instalar dependencias
 pip install -r requirements.txt
-
-# 2. (Opcional) crear el PDF de ejemplo para probar
-python scripts/generar_pdf_ejemplo.py
-
-# 3. Configurar variables de entorno
-cp .env.example .env   # y completar las claves cuando las tengas
-
-# 4. Arrancar la API
+python scripts/generar_pdf_ejemplo.py     # crea pdfs/visa_canada.pdf de prueba
+cp .env.example .env                       # completa las claves que tengas
 uvicorn app.main:app --reload
 ```
 
-Documentación interactiva: http://localhost:8000/docs
+- **Panel:** http://localhost:8000/panel
+- **API docs:** http://localhost:8000/docs
 
-### Uso típico
+Para desarrollo local puedes dejar `APP_API_KEY` vacía (auth desactivada).
+
+---
+
+## 🔌 Endpoints principales
+
+Todos (salvo `/salud`, `/panel`, `/auth/*`) requieren la cabecera `X-API-Key`
+si `APP_API_KEY` está definida.
+
+| Método | Ruta | Descripción |
+|---|---|---|
+| GET | `/salud` | Healthcheck |
+| GET | `/panel` | Panel web móvil |
+| GET | `/pdfs` · POST `/pdfs/subir` | Listar / subir PDFs |
+| POST | `/procesar` | Vista previa de guion (síncrona, no consume cuota) |
+| POST | `/trabajos` | **Encolar generación completa de un video** |
+| GET | `/trabajos` · `/trabajos/{id}` | Listar / estado de trabajos |
+| GET | `/trabajos/{id}/descargar` | Descargar video final o guion |
+| GET | `/estado` | Cuota diaria + historial |
+| GET | `/credenciales` | Qué falta para activar cada integración |
+| GET | `/tendencias` · POST `/tendencias/investigar` | Tendencias detectadas / investigar ahora |
+| GET | `/especificacion` · POST `/ensamblar` · GET `/validar` | Utilidades de video |
+
+Ejemplo — encolar un video y seguir su estado:
 
 ```bash
-# ¿Qué PDFs hay disponibles?
-curl http://localhost:8000/pdfs
-
-# "Procesa el PDF de visa Canadá, genera 2 videos"
-curl -X POST http://localhost:8000/procesar \
-  -H "Content-Type: application/json" \
-  -d '{"pdf": "visa_canada.pdf", "cantidad_videos": 2}'
-
-# Estado de la sesión (cuota diaria + historial de temas procesados)
-curl http://localhost:8000/estado
-
-# ¿Qué credenciales faltan para activar el pipeline completo?
-curl http://localhost:8000/credenciales
+KEY="tu-api-key"
+# Encolar
+curl -X POST http://localhost:8000/trabajos \
+  -H "X-API-Key: $KEY" -H "Content-Type: application/json" \
+  -d '{"pdf":"visa_canada.pdf","modo":"real","notificar_email":"tu@correo.com"}'
+# Seguir estado
+curl http://localhost:8000/trabajos -H "X-API-Key: $KEY"
 ```
 
-Los guiones generados se guardan en `output/` y también se devuelven completos
-en la respuesta JSON, con marcas de tiempo por sección.
+---
 
-## Estructura del proyecto
+## 🏗️ Decisiones de arquitectura (y por qué la más simple)
+
+- **Cola = SQLite + worker en hilo** (no Redis/Celery). Cero infraestructura
+  extra en Railway; para 2 videos/día sobra. La tabla `jobs` es la única fuente
+  de verdad de la cuota diaria.
+- **Panel = HTML+JS servido por FastAPI** (no framework frontend). Un solo
+  archivo, sin build, mobile-first.
+- **Notificaciones = email por SMTP** (canal principal, solo librería estándar);
+  WhatsApp por Twilio como opción secundaria (requiere cuenta Twilio).
+- **Tendencias = pytrends + RSS con `xml.etree`** (sin `feedparser`, que no
+  compila sin toolchain). Planificador con hilo temporizado (no APScheduler).
+- **Auth = API key** por cabecera/cookie/query (simple y suficiente para un
+  despliegue de un solo usuario/equipo).
+
+---
+
+## ☁️ Despliegue en Railway (paso a paso)
+
+1. **Sube el repo a GitHub** (esta rama o la que fusiones).
+2. En [railway.app](https://railway.app): **New Project → Deploy from GitHub repo**.
+   Railway detecta `nixpacks.toml` (Python 3.11 + **ffmpeg**) y `railway.json`
+   (start command + healthcheck en `/salud`).
+3. **Variables** (pestaña *Variables*) — mínimo para producción:
+   - `APP_API_KEY` → **obligatoria**, cadena larga y aleatoria (protege todo).
+   - `PUBLIC_BASE_URL` → tu dominio, ej. `https://tu-app.up.railway.app`.
+   - Claves de integración cuando las tengas: `HEYGEN_API_KEY`, `HEYGEN_AVATAR_ID`,
+     `ELEVENLABS_API_KEY`, `ELEVENLABS_VOICE_ID`.
+   - Opcionales: `ANTHROPIC_API_KEY`, SMTP (`SMTP_*`, `NOTIFICAR_EMAIL`), Twilio.
+4. **Volumen persistente** (importante) — pestaña *Settings → Volumes*: monta un
+   volumen en `/app/data` (para la cola SQLite y el registro) y otro en
+   `/app/output` (para guiones/videos). Sin volumen, se pierden al redesplegar.
+5. **Networking → Generate Domain** para obtener la URL pública.
+6. Verifica: `https://<tu-dominio>/salud` → `{"estado":"ok"}` y abre `/panel`.
+
+> Render funciona igual: build `pip install -r requirements.txt`, start
+> `uvicorn app.main:app --host 0.0.0.0 --port $PORT`, añade un *Persistent Disk*
+> y las mismas variables. Para ffmpeg en Render usa un Dockerfile o el buildpack
+> de apt.
+
+---
+
+## 🔑 Qué necesito de ti para el 100%
+
+| Variable | Dónde obtenerla | Activa |
+|---|---|---|
+| `APP_API_KEY` | La inventas tú (cadena larga aleatoria) | Seguridad del despliegue |
+| `HEYGEN_API_KEY` + `HEYGEN_AVATAR_ID` | app.heygen.com → Settings → API | Video de avatar |
+| `ELEVENLABS_API_KEY` + `ELEVENLABS_VOICE_ID` | elevenlabs.io → API Keys / GET `/v1/voices` | Voz clonada |
+| `ANTHROPIC_API_KEY` (opcional) | console.anthropic.com | Guiones con IA |
+| `SMTP_*` + `NOTIFICAR_EMAIL` (opcional) | Tu proveedor de correo | Avisos por email |
+| `TWILIO_*` (opcional) | twilio.com | Avisos por WhatsApp |
+
+El endpoint `GET /credenciales` y el panel muestran en todo momento qué falta.
+
+---
+
+## 📁 Estructura
 
 ```
 app/
-├── main.py                  # API REST (FastAPI) — punto de entrada
-├── config.py                # Configuración central (lee .env)
+├── main.py              # API REST + panel (punto de entrada)
+├── config.py            # Configuración (lee .env)
+├── db.py                # SQLite (cola + tendencias)
+├── jobs.py              # CRUD de la cola + cuota diaria
+├── worker.py            # Hilo que procesa la cola
+├── pipeline.py          # Orquestador: guion→audio→avatar→ensamblaje
+├── auth.py              # Autenticación por API key
+├── notifications.py     # Email (SMTP) + WhatsApp (Twilio)
+├── scheduler.py         # Planificador de tendencias
+├── web/panel.html       # Panel web mobile-first
 ├── modules/
-│   ├── pdf_analyzer.py      # Lectura y segmentación del PDF en temas
-│   ├── script_generator.py  # Guionización (plantillas + Claude opcional)
-│   ├── session_manager.py   # Cuota diaria + registro de temas procesados
-│   └── video_assembler.py   # Especificación 1920x1080, ensamblaje y validación
-├── integrations/
-│   ├── heygen.py            # Esqueleto API HeyGen (avatar)
-│   └── elevenlabs.py        # Esqueleto API ElevenLabs (voz clonada)
-pdfs/                        # PDFs de entrada
-data/                        # Registro de sesión (JSON, se crea solo)
-output/                      # Guiones y videos generados
-scripts/generar_pdf_ejemplo.py
+│   ├── pdf_analyzer.py  # Segmentación del PDF
+│   ├── script_generator.py
+│   ├── session_manager.py
+│   ├── video_assembler.py
+│   └── trends.py        # Google Trends + RSS
+└── integrations/
+    ├── heygen.py        # HeyGen (avatar)
+    └── elevenlabs.py    # ElevenLabs (voz)
+data/                    # SQLite + registro (montar volumen en Railway)
+output/                  # Guiones y videos (montar volumen en Railway)
 ```
-
-## Despliegue en la nube
-
-### Opción A: Railway (recomendada por simplicidad)
-
-1. Sube este repositorio a GitHub.
-2. En [railway.app](https://railway.app): **New Project → Deploy from GitHub repo** y selecciona el repo.
-3. Railway detecta Python automáticamente (usa `requirements.txt` y el `Procfile`).
-4. En la pestaña **Variables**, añade las claves del `.env.example`
-   (`HEYGEN_API_KEY`, `HEYGEN_AVATAR_ID`, `ELEVENLABS_API_KEY`, `ELEVENLABS_VOICE_ID`,
-   y opcionalmente `ANTHROPIC_API_KEY`).
-5. En **Settings → Networking**, genera un dominio público.
-6. Verifica: `https://<tu-dominio>/salud` debe responder `{"estado": "ok"}`.
-
-Para el ensamblaje de video (ffmpeg), añade un archivo `nixpacks.toml`:
-
-```toml
-[phases.setup]
-nixPkgs = ["python311", "ffmpeg"]
-```
-
-### Opción B: Render
-
-1. Sube el repositorio a GitHub.
-2. En [render.com](https://render.com): **New → Web Service**, conecta el repo.
-3. Configuración:
-   - **Build command:** `pip install -r requirements.txt`
-   - **Start command:** `uvicorn app.main:app --host 0.0.0.0 --port $PORT`
-4. En **Environment**, añade las mismas variables del `.env.example`.
-5. Despliega y verifica `https://<tu-servicio>.onrender.com/salud`.
-
-> ⚠️ **Persistencia:** el registro de sesión (`data/registro_sesion.json`) vive en el
-> sistema de archivos. En Railway añade un **Volume** montado en `/app/data` (y otro en
-> `/app/output` si quieres conservar los guiones); en Render usa un **Persistent Disk**.
-> Sin volumen, el historial se reinicia con cada redespliegue.
-
-## Pipeline completo (cuando entregues las claves)
-
-```
-PDF → Análisis → Guion (10+ min) → ElevenLabs (audio voz clonada)
-                                 → HeyGen (video avatar sincronizado con ese audio)
-                                 → Ensamblaje + validación 1920x1080 → Video final
-```
-
-## Credenciales necesarias para activar el 100%
-
-| Variable | Dónde obtenerla | Obligatoria |
-|---|---|---|
-| `HEYGEN_API_KEY` | app.heygen.com → Settings → API | ✅ |
-| `HEYGEN_AVATAR_ID` | ID de tu avatar en HeyGen | ✅ |
-| `ELEVENLABS_API_KEY` | elevenlabs.io → Profile → API Keys | ✅ |
-| `ELEVENLABS_VOICE_ID` | ID de tu voz clonada (endpoint `/v1/voices`) | ✅ |
-| `ANTHROPIC_API_KEY` | console.anthropic.com | Opcional (mejora los guiones) |

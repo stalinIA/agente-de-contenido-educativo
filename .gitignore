@@ -8,9 +8,12 @@ __pycache__/
 *.pyc
 *.egg-info/
 
-# Datos de ejecución (registro de sesión y salidas generadas)
+# Datos de ejecución (registro de sesión, cola SQLite y salidas generadas)
 data/*.json
 data/*.json.*
+data/*.db
+data/*.db-wal
+data/*.db-shm
 output/
 
 # Sistema

@@ -1,11 +1,12 @@
 # Framework web y servidor
 fastapi>=0.111.0
 uvicorn[standard]>=0.30.0
+python-multipart>=0.0.9      # subida de PDFs por el panel
 
 # Lectura y análisis de PDF
 pypdf>=4.2.0
 
-# Cliente HTTP para las integraciones (HeyGen / ElevenLabs)
+# Cliente HTTP para las integraciones (HeyGen / ElevenLabs / Twilio / RSS)
 httpx>=0.27.0
 
 # Configuración y validación
@@ -15,5 +16,12 @@ pydantic-settings>=2.3.0
 # Motor opcional de guionización con IA (se activa con ANTHROPIC_API_KEY)
 anthropic>=0.40.0
 
+# Investigación de tendencias (Google Trends)
+pytrends>=4.9.2
+
 # Generación de PDFs de ejemplo (solo para scripts/ de desarrollo)
 fpdf2>=2.7.0
+
+# NOTA: la cola de trabajos usa SQLite (librería estándar, sin dependencia).
+# El parseo de RSS/Atom usa xml.etree (estándar). Las notificaciones por email
+# usan smtplib (estándar). Ninguno requiere paquetes adicionales.

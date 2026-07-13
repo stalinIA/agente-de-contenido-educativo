@@ -1,0 +1,9 @@
+# Configuración de build para Railway (Nixpacks).
+# Instala Python 3.11 y ffmpeg (necesario para el ensamblaje del video final).
+# Las dependencias de Python se instalan automáticamente desde requirements.txt.
+
+[phases.setup]
+nixPkgs = ["python311", "ffmpeg"]
+
+[start]
+cmd = "uvicorn app.main:app --host 0.0.0.0 --port $PORT"
