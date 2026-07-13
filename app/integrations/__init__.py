@@ -76,5 +76,13 @@ def informe_credenciales() -> dict:
                 "de plantillas incluido."
             ) if not claude_activo else "Guionización con IA activa.",
         },
+        "autenticacion": {
+            "activo": bool(settings.APP_API_KEY),
+            "faltante": [] if settings.APP_API_KEY else ["APP_API_KEY"],
+            "instrucciones": (
+                "⚠️ Define APP_API_KEY antes de desplegar públicamente para proteger "
+                "la API y el panel. Sin ella, cualquiera puede usar el servicio."
+            ) if not settings.APP_API_KEY else "API y panel protegidos con API key.",
+        },
         "pipeline_completo_activo": not heygen and not eleven,
     }
