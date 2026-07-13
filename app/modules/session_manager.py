@@ -89,16 +89,25 @@ def temas_ya_procesados(pdf_hash: str) -> set[str]:
 
 
 def registrar_tema_procesado(
-    pdf_hash: str, pdf_nombre: str, tema_id: str, titulo: str, ruta_guion: str
+    pdf_hash: str,
+    pdf_nombre: str,
+    tema_id: str,
+    titulo: str,
+    ruta_guion: str,
+    consumir_cuota: bool = True,
 ) -> None:
     """
-    Registra un tema como procesado y consume una unidad de la cuota diaria.
-    Lanza LimiteSesionError si no queda cupo hoy.
+    Registra un tema como procesado (evita repetirlo en el futuro).
+
+    Si `consumir_cuota` es True, además descuenta una unidad de la cuota diaria
+    y lanza LimiteSesionError si no queda cupo. El pipeline asíncrono llama con
+    `consumir_cuota=False` porque la cuota ya se hizo valer al encolar el trabajo
+    (ver app/jobs.py), evitando así contar el mismo video dos veces.
     """
     with _lock:
         registro = _cargar()
         usados = _cuota_de_hoy(registro)
-        if usados >= settings.MAX_VIDEOS_POR_SESION:
+        if consumir_cuota and usados >= settings.MAX_VIDEOS_POR_SESION:
             raise LimiteSesionError(
                 f"Límite alcanzado: máximo {settings.MAX_VIDEOS_POR_SESION} "
                 "videos por sesión/día. Vuelve a intentarlo mañana."
@@ -112,7 +121,8 @@ def registrar_tema_procesado(
             "fecha": datetime.now(timezone.utc).isoformat(timespec="seconds"),
             "guion": ruta_guion,
         }
-        registro["cuota_diaria"]["procesados"] = usados + 1
+        if consumir_cuota:
+            registro["cuota_diaria"]["procesados"] = usados + 1
         _guardar(registro)
 
 
