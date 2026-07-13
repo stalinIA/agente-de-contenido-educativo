@@ -29,6 +29,41 @@ class Settings(BaseSettings):
     ANTHROPIC_API_KEY: str = ""
     ANTHROPIC_MODEL: str = "claude-opus-4-8"
 
+    # --- Autenticación (protege API y dashboard en despliegue público) ---
+    # Si está vacía, la autenticación queda DESACTIVADA (solo para desarrollo
+    # local). En Railway DEBES definir APP_API_KEY.
+    APP_API_KEY: str = ""
+
+    # URL pública del servicio (para enlaces en notificaciones y para exponer
+    # el audio a HeyGen). En Railway se autocompleta con el dominio generado.
+    PUBLIC_BASE_URL: str = ""
+
+    # --- Notificaciones por email (SMTP) ---
+    SMTP_HOST: str = ""
+    SMTP_PORT: int = 587
+    SMTP_USER: str = ""
+    SMTP_PASSWORD: str = ""
+    SMTP_FROM: str = ""              # remitente; por defecto usa SMTP_USER
+    NOTIFICAR_EMAIL: str = ""        # destinatario por defecto de los avisos
+
+    # --- Notificaciones por WhatsApp (Twilio, opcional) ---
+    TWILIO_ACCOUNT_SID: str = ""
+    TWILIO_AUTH_TOKEN: str = ""
+    TWILIO_WHATSAPP_FROM: str = ""   # ej. "whatsapp:+14155238886"
+    TWILIO_WHATSAPP_TO: str = ""     # ej. "whatsapp:+52155..."
+
+    # --- Módulo de tendencias ---
+    TRENDS_INTERVAL_HORAS: int = 12
+    TRENDS_PAISES: str = "CA,US,ES,AU"   # códigos ISO para Google Trends
+    TRENDS_TERMINOS: str = (
+        "visa de estudiante,beca,estudiar en el extranjero,"
+        "permiso de estudios,study visa,student visa"
+    )
+
+    # --- Procesos en segundo plano (se desactivan en tests) ---
+    WORKER_ENABLED: bool = True
+    SCHEDULER_ENABLED: bool = True
+
     # --- Reglas de negocio ---
     MAX_VIDEOS_POR_SESION: int = 2          # máximo de videos por sesión/día
     MINUTOS_MINIMOS_VIDEO: int = 10         # duración mínima de cada video
